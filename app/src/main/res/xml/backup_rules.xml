@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Database and app-managed cloud restore are handled by RoutineMed, not Android Auto Backup. -->
+    <exclude domain="database" path="routinemed_database" />
+    <!-- Do not transfer account/session-like state or reminder operational state. -->
+    <exclude domain="sharedpref" path="reminder_state.xml" />
+    <exclude domain="sharedpref" path="restore_state_store.xml" />
+    <exclude domain="sharedpref" path="permission_retry_state.xml" />
+    <exclude domain="file" path="datastore/user_prefs.preferences_pb" />
+    <!-- Medication photos remain app-private and should not be backed up automatically. -->
+    <exclude domain="file" path="photos/" />
+</full-backup-content>

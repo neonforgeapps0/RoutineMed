@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    FileProvider paths for RoutineMed camera capture.
+    Photos are written to app-private internal storage (filesDir/photos/)
+    and are never accessible outside the app or uploaded anywhere.
+-->
+<paths>
+    <files-path name="med_photos" path="photos/" />
+</paths>

@@ -1,0 +1,4 @@
+storeFile=C:\\Users\\Tom\\keystores\\routinemed-release.jks
+storePassword=CHANGE_ME
+keyAlias=routinemed
+keyPassword=CHANGE_ME

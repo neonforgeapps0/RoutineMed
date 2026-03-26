@@ -1,0 +1,219 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    /*
+     * Collection structure expected by these rules:
+     * - users/{userId}                         safe profile and linkage data
+     * - user_private/{userId}                  private account/device data
+     * - invite_codes/{code}                    invite resolution mapping
+     * - medications/{patientId}/items/{medicationId}
+     * - logs/{patientId}/entries/{logId}
+     * - audit/{patientId}/entries/{auditId}
+     * - users/{caregiverId}/pendingAlerts/{alertId}
+     * - conversations/{conversationId}
+     * - messages/{conversationId}/items/{messageId}
+     *
+     * Caregiver permission hierarchy:
+     * VIEW_ONLY < MANAGE_MEDICATIONS < FULL_SUPPORT
+     */
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function userDoc(userId) {
+      return get(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function privateDoc(userId) {
+      return get(/databases/$(database)/documents/user_private/$(userId));
+    }
+
+    function userExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function privateExists(userId) {
+      return exists(/databases/$(database)/documents/user_private/$(userId));
+    }
+
+    function isLinkedCaregiver(patientId) {
+      return isSignedIn() &&
+        userExists(patientId) &&
+        request.auth.uid in userDoc(patientId).data.linkedCaregivers;
+    }
+
+    function isLinkedPatient(caregiverId) {
+      return isSignedIn() &&
+        userExists(caregiverId) &&
+        request.auth.uid in userDoc(caregiverId).data.linkedPatients;
+    }
+
+    function caregiverPermission(patientId) {
+      return userDoc(patientId).data.caregiverPermissions[request.auth.uid];
+    }
+
+    function permissionRank(permission) {
+      return permission == 'FULL_SUPPORT' ? 3 :
+        permission == 'MANAGE_MEDICATIONS' ? 2 :
+        permission == 'VIEW_ONLY' ? 1 : 0;
+    }
+
+    function hasAtLeastPermission(patientId, requiredLevel) {
+      return isLinkedCaregiver(patientId) &&
+        permissionRank(caregiverPermission(patientId)) >= permissionRank(requiredLevel);
+    }
+
+    function caregiverHasFullSupportForPatient(patientId, caregiverId) {
+      return userExists(patientId) &&
+        caregiverId in userDoc(patientId).data.linkedCaregivers &&
+        permissionRank(userDoc(patientId).data.caregiverPermissions[caregiverId]) >=
+          permissionRank('FULL_SUPPORT');
+    }
+
+    function caregiverPendingLinkCode() {
+      return privateExists(request.auth.uid)
+        ? privateDoc(request.auth.uid).data.pendingLinkInviteCode
+        : "";
+    }
+
+    function hasValidPendingInviteForPatient(patientId) {
+      return isSignedIn() &&
+        caregiverPendingLinkCode() is string &&
+        caregiverPendingLinkCode() != "" &&
+        exists(/databases/$(database)/documents/invite_codes/$(caregiverPendingLinkCode())) &&
+        get(/databases/$(database)/documents/invite_codes/$(caregiverPendingLinkCode())).data.patientId == patientId &&
+        get(/databases/$(database)/documents/invite_codes/$(caregiverPendingLinkCode())).data.expiresAt > request.time.toMillis();
+    }
+
+    function validFirstCaregiverLinkUpdate(patientId) {
+      return isSignedIn() &&
+        patientId != request.auth.uid &&
+        hasValidPendingInviteForPatient(patientId);
+    }
+
+    function validAuditCreate(patientId, auditId) {
+      return request.resource.data.auditId == auditId &&
+        request.resource.data.targetPatientId == patientId &&
+        request.resource.data.actorUserId == request.auth.uid &&
+        request.resource.data.timestamp is int &&
+        request.resource.data.actionType is string &&
+        request.resource.data.targetEntityId is string &&
+        request.resource.data.summary is string &&
+        request.resource.data.actorRole is string;
+    }
+
+    function conversationDoc(conversationId) {
+      return get(/databases/$(database)/documents/conversations/$(conversationId));
+    }
+
+    function conversationExists(conversationId) {
+      return exists(/databases/$(database)/documents/conversations/$(conversationId));
+    }
+
+    function isConversationParticipant(conversationId) {
+      return isSignedIn() &&
+        conversationExists(conversationId) &&
+        request.auth.uid in conversationDoc(conversationId).data.participantIds;
+    }
+
+    function validConversationParticipants(data) {
+      return data.participantIds is list &&
+        data.participantIds.size() == 2 &&
+        request.auth.uid in data.participantIds &&
+        data.conversationId is string &&
+        data.createdAt is int &&
+        data.updatedAt is int;
+    }
+
+    function validMessageCreate(conversationId) {
+      return isConversationParticipant(conversationId) &&
+        request.resource.data.senderId == request.auth.uid &&
+        request.resource.data.receiverId is string &&
+        request.resource.data.receiverId in conversationDoc(conversationId).data.participantIds &&
+        request.resource.data.text is string &&
+        request.resource.data.timestamp is int &&
+        request.resource.data.messageId == messageId();
+    }
+
+    function messageId() {
+      return request.resource.data.messageId;
+    }
+
+    match /users/{userId} {
+      allow create: if isSelf(userId);
+      allow read: if isSelf(userId) || isLinkedCaregiver(userId) || isLinkedPatient(userId);
+      allow update: if isSelf(userId) || validFirstCaregiverLinkUpdate(userId);
+      allow delete: if isSelf(userId);
+
+      match /pendingAlerts/{alertId} {
+        allow read: if isSelf(userId);
+        allow create: if isSignedIn() &&
+          request.resource.data.patientId is string &&
+          caregiverHasFullSupportForPatient(request.resource.data.patientId, userId) &&
+          request.auth.uid == request.resource.data.patientId;
+        allow update, delete: if isSelf(userId);
+      }
+    }
+
+    match /user_private/{userId} {
+      allow create, read, update, delete: if isSelf(userId);
+    }
+
+    match /invite_codes/{code} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+        request.resource.data.patientId == request.auth.uid &&
+        request.resource.data.code == code;
+      allow delete: if (isSignedIn() && resource.data.patientId == request.auth.uid) ||
+        (isSignedIn() &&
+          caregiverPendingLinkCode() == code &&
+          resource.data.patientId is string &&
+          hasValidPendingInviteForPatient(resource.data.patientId));
+    }
+
+    match /medications/{patientId}/items/{medicationId} {
+      allow read: if isSelf(patientId) || isLinkedCaregiver(patientId);
+      allow create, update, delete: if isSelf(patientId) ||
+        hasAtLeastPermission(patientId, 'MANAGE_MEDICATIONS');
+    }
+
+    match /logs/{patientId}/entries/{logId} {
+      allow read: if isSelf(patientId) || isLinkedCaregiver(patientId);
+      allow create: if isSelf(patientId);
+      allow update, delete: if false;
+    }
+
+    match /audit/{patientId}/entries/{auditId} {
+      allow read: if isSelf(patientId) || isLinkedCaregiver(patientId);
+      allow create: if (isSelf(patientId) || isLinkedCaregiver(patientId)) &&
+        validAuditCreate(patientId, auditId);
+      allow update, delete: if false;
+    }
+
+    match /conversations/{conversationId} {
+      allow read: if isConversationParticipant(conversationId);
+      allow create: if isSignedIn() && validConversationParticipants(request.resource.data);
+      allow update: if isConversationParticipant(conversationId) &&
+        request.resource.data.participantIds == resource.data.participantIds;
+      allow delete: if false;
+    }
+
+    match /messages/{conversationId}/items/{messageId} {
+      allow read: if isConversationParticipant(conversationId);
+      allow create: if isConversationParticipant(conversationId) &&
+        request.resource.data.senderId == request.auth.uid &&
+        request.resource.data.receiverId is string &&
+        request.resource.data.receiverId in conversationDoc(conversationId).data.participantIds &&
+        request.resource.data.text is string &&
+        request.resource.data.timestamp is int &&
+        request.resource.data.messageId == messageId;
+      allow update, delete: if false;
+    }
+  }
+}
