@@ -12,6 +12,7 @@ local.properties
 signing.properties
 *.jks
 *.keystore
+app/google-services.json
 
 # Temp / scratch / exports
 tmp/
